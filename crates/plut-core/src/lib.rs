@@ -14,12 +14,13 @@ pub mod run_context;
 pub mod sourcemap;
 
 pub use config::{
-    Config, Contexts, Gb117Options, Model, RuleOptions, RuntimeSemantics, SemanticsConfig, Target,
-    TargetMask, TargetsConfig, TraceConfig,
+    Config, Contexts, Gb117Options, Model, RuleOptions, RuntimeSemantics, Selector,
+    SemanticsConfig, TaintConfig, Target, TargetMask, TargetsConfig, TraceConfig,
 };
 pub use error::Error;
 pub use finding::{
-    Confidence, Finding, FixSafety, Namespace, Severity, Span, TextEdit, source_hash,
+    Confidence, Finding, FixSafety, Namespace, Severity, Span, TextEdit, TraceStep, TraceStepKind,
+    source_hash,
 };
 pub use generated::is_generated;
 pub use project::{Alias, Dependency, FileKind, ModelSource, Project, SourceFile};

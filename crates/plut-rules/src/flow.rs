@@ -13,7 +13,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
-use plut_core::{Finding, Project, SourceFile};
+use plut_core::{Finding, Project, SourceFile, TraceStep};
 use plut_syntax::LexedFile;
 use plut_syntax::full_moon::ast::{
     Call, Expression, FunctionArgs, FunctionBody, FunctionCall, LastStmt, Suffix,
@@ -29,6 +29,7 @@ use crate::gb113::cross;
 
 mod coverage;
 mod seed;
+mod trace;
 mod work;
 
 pub use coverage::Coverage;
@@ -55,6 +56,8 @@ struct Seed {
     state: State,
     guarded: bool,
     origins: BTreeSet<usize>,
+    /// One witness path from the handler to this function.
+    path: Vec<TraceStep>,
 }
 
 #[derive(Clone)]
@@ -65,6 +68,7 @@ struct Work {
     state: State,
     guarded: bool,
     origins: BTreeSet<usize>,
+    path: Vec<TraceStep>,
 }
 
 /// A callee return summary with the name it was declared under.
@@ -278,7 +282,7 @@ fn is_guarded(
     already || callee_body || caller
 }
 
-fn call_arguments(call: &FunctionCall) -> Vec<&Expression> {
+pub(crate) fn call_arguments(call: &FunctionCall) -> Vec<&Expression> {
     let suffixes: Vec<&Suffix> = call.suffixes().collect();
     let arguments = suffixes.iter().rev().find_map(|suffix| match suffix {
         Suffix::Call(Call::MethodCall(method)) => Some(method.args()),

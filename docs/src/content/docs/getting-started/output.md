@@ -10,7 +10,9 @@ plut .
 ```
 
 The default. One block per finding: rule, path, line, column, message and a one-sentence
-fix. The last line is the file count and the tally.
+fix. When a rule can prove the path a client value took, a compact `trace:` block shows the
+source parameter, the calls it crossed and the sink. The last line is the file count and
+the tally.
 
 Colour is automatic: a terminal gets it, a pipe or a log file does not. `NO_COLOR` turns it
 off and `CLICOLOR_FORCE` turns it on; the Windows console is adapted to natively, including
@@ -25,9 +27,13 @@ plut --format json
 
 A versioned document with `schema`, `files` and `findings`. Schema 2 adds `confidence`,
 `cwe`, `namespace` and `targets` to each finding. A finding carries its rule, severity,
-confidence, path, line and column, byte span, message and optional help, exploit and
-remediation. The schema version moves whenever a field is removed or changes meaning;
-additive fields do not bump it.
+confidence, path, line and column, byte span, message and optional help, exploit,
+remediation and a `trace`: an array of source-to-sink steps, each with its kind, path,
+line, column, byte span and label. The schema version moves whenever a field is removed or
+changes meaning; additive fields do not bump it.
+
+Each finding also carries a `fingerprint` when it has one: the stable key that the
+baseline, SARIF and the triage file share.
 
 The JSON Schema is published at
 [`/Plut/plut.schema.json`](/Plut/plut.schema.json). CI validates the output against it.
@@ -40,8 +46,9 @@ plut --format sarif > plut.sarif
 
 SARIF 2.1.0 for GitHub code scanning and any other SARIF consumer. Each result carries the
 rule ID, level, message, physical location, confidence, optional CWE, `exploit` and
-`remediation`. `tool.driver.rules` carries the rule name, summary, help URL and default
-level, so code scanning shows the catalog instead of bare IDs.
+`remediation`. A finding with a trace also carries `codeFlows`, so code scanning can show
+the path from source to sink. `tool.driver.rules` carries the rule name, summary, help URL
+and default level, so code scanning shows the catalog instead of bare IDs.
 
 ## Markdown
 
@@ -58,9 +65,22 @@ change the exit code.
 plut --format prompt
 ```
 
-A Markdown prompt for a coding agent. Each finding carries its location, message, exploit
-scenario, remediation and any machine-applicable edit as a fenced Luau snippet. Nothing is
-applied: the agent, or a person, reviews the edits.
+A Markdown prompt for a coding agent. Each finding carries its location, message, the
+source-to-sink path when one is known, exploit scenario, remediation and any
+machine-applicable edit as a fenced Luau snippet. Nothing is applied: the agent, or a
+person, reviews the edits.
+
+## CI formats
+
+```sh
+plut --format gitlab       # GitLab SAST report
+plut --format codeclimate  # Code Climate issues, for GitLab Code Quality
+plut --format junit        # JUnit XML, one failing case per finding
+plut --format sonarqube    # SonarQube generic issues
+```
+
+Each carries the rule, severity, path, line and the finding fingerprint, so a CI
+dashboard keeps the same issue attached across edits.
 
 ## SVG badge
 
@@ -85,12 +105,29 @@ project that already has a backlog, then remove entries as they are fixed.
 The default `plut-baseline.json` may be absent. A path passed with `--baseline` must exist:
 a missing explicit baseline is a usage error (exit `3`), not a silent no-op.
 
+## Triage
+
+```sh
+plut --format json    # read a finding's fingerprint
+plut triage add 685e70fd5b721700 --status accepted-risk --reason "reviewed" --expires 2027-01-01
+plut triage list
+plut --triage plut-triage.json
+```
+
+A triage entry records a reviewed decision, where a baseline freezes a backlog. The
+`plut-triage.json` file is read automatically when it exists. An entry past its `expires`
+date stops hiding its finding, so it comes back for review. `--show-triaged` prints what
+was hidden. `plut triage remove <fingerprint>` deletes an entry; `--status false-positive`
+records a rejected finding.
+
 ## Severity and exit
 
 `--deny` selects the level that fails the run: `info`, `warning` (default) or `error`.
 `--min-confidence` hides findings below `low`, `medium` or `high`; the default is `low`.
 Exit codes are `0` clean or baselined only, `1` findings at or above the deny level, `2`
-internal error, `3` usage error.
+internal error, `3` usage error. `--exit-zero` always exits `0` after reporting, for the
+first adoption run. `--diff-base REV` keeps only the findings in files changed since a git
+revision.
 
 ## Suppression comments
 

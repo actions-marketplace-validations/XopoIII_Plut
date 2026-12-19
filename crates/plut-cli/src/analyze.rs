@@ -2,7 +2,7 @@
 //! context. A file that cannot be read or parsed becomes `GB000`; it is never dropped
 //! (ADR-006).
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::fs;
 
 use plut_core::{
@@ -10,6 +10,7 @@ use plut_core::{
 };
 use plut_rules::{FileCtx, TargetMask};
 use plut_syntax::{LexedFile, ParsedFile};
+use rayon::prelude::*;
 
 /// Analyze every file in the project.
 #[must_use]
@@ -35,33 +36,41 @@ pub(crate) fn project(
             || plut_rules::gb114::enabled(switches)
             || plut_rules::gb117::enabled(switches)
             || plut_rules::gb118::enabled(switches)
-            || plut_rules::gb119::enabled(switches));
+            || plut_rules::gb119::enabled(switches)
+            || plut_rules::gb120::enabled(switches));
 
-    for file in &project.files {
-        let source = match fs::read_to_string(&file.path) {
-            Ok(source) => source,
-            Err(error) => {
-                findings.push(unreadable(&file.relative, &error));
-                continue;
-            }
-        };
-        hashes.insert(file.relative.clone(), source_hash(&source));
+    let cache = config.run.cache.then(|| {
+        crate::cache::Cache::new(
+            &project.root,
+            cache_key(rules, switches, targets, config, &project.dependencies),
+        )
+    });
 
-        match file.kind {
-            FileKind::Blink if !targets.intersects(TargetMask::ROBLOX) => {}
-            FileKind::Blink => findings.extend(blink(file, &source, switches)),
-            FileKind::Luau => luau(
-                LuauInput {
-                    file,
-                    source: &source,
-                    project,
-                    rules,
-                    semantics: &config.semantics,
-                    collect_modules,
-                },
-                &mut findings,
-                &mut modules,
-            ),
+    // Files are independent and the rules are `Sync`, so the per-file work runs in
+    // parallel. An indexed parallel iterator keeps the results in file order, and the
+    // merge below is the same sequential merge as before.
+    let outcomes: Vec<FileOutcome> = project
+        .files
+        .par_iter()
+        .map(|file| {
+            analyze_file(
+                file,
+                project,
+                rules,
+                switches,
+                &config.semantics,
+                targets,
+                collect_modules,
+                cache.as_ref(),
+            )
+        })
+        .collect();
+
+    for outcome in outcomes {
+        findings.extend(outcome.findings);
+        modules.extend(outcome.modules);
+        if let Some((path, hash)) = outcome.hash {
+            hashes.insert(path, hash);
         }
     }
 
@@ -74,14 +83,27 @@ pub(crate) fn project(
 
     project_rules(project, &modules, switches, config, targets, &mut findings);
 
-    let mut unique = BTreeSet::new();
-    findings.retain(|finding| {
-        unique.insert((
+    // One finding per rule and location. A project pass knows the source-to-sink path
+    // that the per-file pass could not see, so a duplicate keeps the trace rather than
+    // dropping it with the second finding.
+    let mut unique: BTreeMap<(String, std::path::PathBuf, usize), usize> = BTreeMap::new();
+    let mut kept: Vec<Finding> = Vec::with_capacity(findings.len());
+    for finding in findings {
+        let key = (
             finding.rule.clone(),
             finding.path.clone(),
             finding.span.start,
-        ))
-    });
+        );
+        if let Some(&index) = unique.get(&key) {
+            if kept[index].trace.is_empty() && !finding.trace.is_empty() {
+                kept[index].trace = finding.trace;
+            }
+        } else {
+            unique.insert(key, kept.len());
+            kept.push(finding);
+        }
+    }
+    findings = kept;
 
     for finding in &mut findings {
         if finding.source_hash.is_none() {
@@ -129,6 +151,7 @@ fn project_rules(
     if roblox && plut_rules::gb119::enabled(switches) {
         findings.extend(plut_rules::gb119::check_project(project, modules, switches));
     }
+    findings.extend(taint_model(roblox, project, modules, switches, config));
     if roblox && plut_rules::gb906::enabled(switches) {
         findings.extend(plut_rules::gb906::check(project, modules, switches));
     }
@@ -167,6 +190,118 @@ fn project_rules(
     if !specific.is_empty() {
         findings.retain(|finding| !plut_rules::gb902::supersedes(finding, &specific));
         findings.extend(specific);
+    }
+}
+
+/// The project-level `GB120` pass, kept out of `project_rules` so its branch count
+/// stays readable.
+fn taint_model(
+    roblox: bool,
+    project: &Project,
+    modules: &[(SourceFile, LexedFile)],
+    switches: &BTreeMap<String, String>,
+    config: &Config,
+) -> Vec<Finding> {
+    if !roblox || config.taint.is_empty() || !plut_rules::gb120::enabled(switches) {
+        return Vec::new();
+    }
+    plut_rules::gb120::check_project(project, modules, switches, &config.taint)
+}
+
+/// The cache key: every input that can change a per-file finding.
+fn cache_key(
+    rules: &[&dyn plut_rules::Rule],
+    switches: &BTreeMap<String, String>,
+    targets: TargetMask,
+    config: &Config,
+    dependencies: &[plut_core::Dependency],
+) -> String {
+    let ids: Vec<&str> = rules.iter().map(|rule| rule.meta().id).collect();
+    source_hash(&format!(
+        "{ids:?}|{switches:?}|{:?}|{:?}|{:?}|{dependencies:?}",
+        targets.targets(),
+        config.semantics,
+        config.rule
+    ))
+}
+
+/// What one file produced, so the parallel pass can merge in file order.
+struct FileOutcome {
+    findings: Vec<Finding>,
+    modules: Vec<(SourceFile, LexedFile)>,
+    hash: Option<(std::path::PathBuf, String)>,
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "one file needs the project, the rules, the run switches and the cache"
+)]
+fn analyze_file(
+    file: &SourceFile,
+    project: &Project,
+    rules: &[&dyn plut_rules::Rule],
+    switches: &BTreeMap<String, String>,
+    semantics: &plut_core::SemanticsConfig,
+    targets: TargetMask,
+    collect_modules: bool,
+    cache: Option<&crate::cache::Cache>,
+) -> FileOutcome {
+    let source = match fs::read_to_string(&file.path) {
+        Ok(source) => source,
+        Err(error) => {
+            return FileOutcome {
+                findings: vec![unreadable(&file.relative, &error)],
+                modules: Vec::new(),
+                hash: None,
+            };
+        }
+    };
+    let source_digest = source_hash(&source);
+
+    if let Some(cache) = cache
+        && let Some(findings) = cache.get(&file.relative, &source_digest)
+    {
+        // A project rule still needs the parsed module, so a cached file is re-parsed
+        // for that purpose only; its rules are not run again.
+        let modules = if collect_modules {
+            ParsedFile::parse(&source).map_or_default(|parsed| vec![(file.clone(), parsed.lexed())])
+        } else {
+            Vec::new()
+        };
+        return FileOutcome {
+            findings,
+            modules,
+            hash: Some((file.relative.clone(), source_digest)),
+        };
+    }
+
+    let mut findings = Vec::new();
+    let mut modules = Vec::new();
+    match file.kind {
+        FileKind::Blink if !targets.intersects(TargetMask::ROBLOX) => {}
+        FileKind::Blink => findings.extend(blink(file, &source, switches)),
+        FileKind::Luau => luau(
+            LuauInput {
+                file,
+                source: &source,
+                project,
+                rules,
+                semantics,
+                collect_modules,
+            },
+            &mut findings,
+            &mut modules,
+        ),
+    }
+
+    if let Some(cache) = cache {
+        cache.put(&file.relative, &source_digest, &findings);
+    }
+
+    FileOutcome {
+        findings,
+        modules,
+        hash: Some((file.relative.clone(), source_digest)),
     }
 }
 

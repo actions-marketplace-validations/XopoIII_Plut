@@ -58,6 +58,10 @@ pub enum Error {
         source: ignore::Error,
     },
 
+    /// A configuration value is invalid.
+    #[error("invalid configuration: {0}")]
+    Config(String),
+
     /// An exclude glob from the configuration is invalid.
     #[error("invalid exclude glob {pattern}: {source}")]
     Glob {
@@ -65,6 +69,19 @@ pub enum Error {
         pattern: String,
         /// The glob parser error.
         source: globset::Error,
+    },
+
+    /// `git` could not be started.
+    #[error("could not run git: {0}")]
+    Git(std::io::Error),
+
+    /// `git` ran but exited unsuccessfully.
+    #[error("git exited with {code}: {stderr}")]
+    GitFailed {
+        /// The process exit code.
+        code: i32,
+        /// What git wrote to stderr.
+        stderr: String,
     },
 
     /// `rojo` could not be started.

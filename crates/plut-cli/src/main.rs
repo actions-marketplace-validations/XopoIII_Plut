@@ -1,8 +1,10 @@
 //! The `plut` command line.
 
 mod analyze;
+mod cache;
 mod color;
 mod custom;
+mod diff;
 mod drift;
 mod fix;
 mod init;
@@ -20,6 +22,7 @@ mod studio;
 mod suppress;
 mod switches;
 mod trace;
+mod triage;
 mod validate;
 mod virtual_project;
 
@@ -72,6 +75,10 @@ struct OutputArgs {
 #[derive(Debug, Parser)]
 #[command(name = "plut", version, about, long_about = None)]
 #[command(args_conflicts_with_subcommands = true)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "a command line is a set of independent flags"
+)]
 struct Cli {
     #[command(subcommand)]
     command: Option<Command>,
@@ -112,9 +119,33 @@ struct Cli {
     #[arg(long)]
     write_baseline: bool,
 
+    /// Report only findings in files changed since this git revision.
+    #[arg(long, value_name = "REV")]
+    diff_base: Option<String>,
+
+    /// Exit 0 even when findings are at or above the deny level.
+    #[arg(long)]
+    exit_zero: bool,
+
+    /// Triage file, relative to the working directory. Defaults to plut-triage.json.
+    #[arg(long, value_name = "FILE")]
+    triage: Option<PathBuf>,
+
+    /// Print findings hidden by the triage file.
+    #[arg(long)]
+    show_triaged: bool,
+
     /// Never run `rojo sourcemap`; use only what is on disk.
     #[arg(long)]
     no_generate: bool,
+
+    /// Do not read or write the per-file analysis cache.
+    #[arg(long)]
+    no_cache: bool,
+
+    /// Do not run custom rules from the project's rule directories.
+    #[arg(long)]
+    no_custom_rules: bool,
 
     /// Severity at which findings fail the run.
     #[arg(long, value_enum, default_value_t = Level::Warning)]
@@ -176,6 +207,8 @@ enum Command {
     Init(init::Args),
     /// Check, scaffold and test custom rules.
     Rules(rules::Args),
+    /// Record and inspect reviewed findings.
+    Triage(triage::Args),
 }
 
 fn main() -> ExitCode {
@@ -196,6 +229,16 @@ fn main() -> ExitCode {
     if let Some(path) = validate::missing_baseline(cli.baseline.as_deref(), cli.write_baseline) {
         report_error(format_args!(
             "baseline file '{}' does not exist",
+            path.display()
+        ));
+        return ExitCode::from(3);
+    }
+
+    if let Some(path) = &cli.triage
+        && !path.is_file()
+    {
+        report_error(format_args!(
+            "triage file '{}' does not exist",
             path.display()
         ));
         return ExitCode::from(3);
@@ -243,6 +286,7 @@ fn main() -> ExitCode {
             };
         }
         Some(Command::Rules(args)) => return rules::run(args),
+        Some(Command::Triage(args)) => return triage::run(args),
         None => {}
     }
 
@@ -284,10 +328,16 @@ fn run(cli: &Cli) -> Result<ExitCode, plut_core::Error> {
         return Ok(ExitCode::SUCCESS);
     }
 
+    let (triaged, findings) = apply_triage(cli, findings)?;
     let (baselined, findings) = apply_baseline(cli, findings)?;
     let mut tally = Tally::new(files, &findings);
     tally.baselined = baselined.len();
     tally.suppressed = suppressed_total;
+    tally.triaged = triaged.len();
+    if cli.show_triaged && !triaged.is_empty() {
+        let rendered = plut_report::human::render_with(&triaged, color::theme());
+        color::text(format_args!("{rendered}"));
+    }
     emit(
         cli.format.into(),
         files,
@@ -296,7 +346,7 @@ fn run(cli: &Cli) -> Result<ExitCode, plut_core::Error> {
         started.elapsed(),
     );
 
-    if tally.at_least(cli.deny.into()) > 0 {
+    if !cli.exit_zero && tally.at_least(cli.deny.into()) > 0 {
         Ok(ExitCode::from(1))
     } else {
         Ok(ExitCode::SUCCESS)
@@ -334,6 +384,9 @@ fn analyze_root(cli: &Cli, root: &Path) -> Result<RootReport, plut_core::Error> 
     if let Some(contexts) = cli.contexts {
         config.project.contexts = contexts.into();
     }
+    if cli.no_cache {
+        config.run.cache = false;
+    }
     let project = Project::load(root, &config, cli.sourcemap.as_deref(), !cli.no_generate)?;
 
     for note in &project.notes {
@@ -356,7 +409,9 @@ fn analyze_root(cli: &Cli, root: &Path) -> Result<RootReport, plut_core::Error> 
     let rules = plut_rules::enabled_for(&switches, target_mask);
     let mut root_findings = analyze::project(&project, &rules, &switches, &config, target_mask);
     root_findings.extend(drift::check(&project, &switches));
-    root_findings.extend(custom::check(&project, &config, &switches, &targets));
+    if !cli.no_custom_rules {
+        root_findings.extend(custom::check(&project, &config, &switches, &targets));
+    }
 
     let suppressed = suppress::apply(root, &mut root_findings);
     if cli.output.show_suppressed && !suppressed.is_empty() {
@@ -376,6 +431,11 @@ fn analyze_root(cli: &Cli, root: &Path) -> Result<RootReport, plut_core::Error> 
         if !report.messages.is_empty() || report.applied > 0 {
             report.print();
         }
+    }
+
+    if let Some(base) = &cli.diff_base {
+        let changed = diff::changed_files(root, base)?;
+        root_findings = diff::filter(root_findings, &changed);
     }
 
     baseline::stabilize(&mut root_findings, root);
@@ -409,6 +469,22 @@ fn write_baseline(cli: &Cli, findings: &[Finding]) -> Result<(), plut_core::Erro
         theme.paint(Role::Muted, false, &path.display().to_string())
     );
     Ok(())
+}
+
+/// Split the findings into the ones covered by the triage file and the ones that are not.
+fn apply_triage(cli: &Cli, findings: Vec<Finding>) -> Result<Baselined, plut_core::Error> {
+    let path = cli
+        .triage
+        .clone()
+        .unwrap_or_else(|| PathBuf::from(triage::DEFAULT));
+    let Some(document) = triage::Triage::load(&path)? else {
+        return Ok((Vec::new(), findings));
+    };
+    let today = triage::today();
+
+    Ok(findings
+        .into_iter()
+        .partition(|finding| document.contains(finding, &today)))
 }
 
 /// Split the findings into the ones covered by the baseline and the ones that are not.
@@ -463,6 +539,18 @@ fn emit(
         }
         plut_report::Format::Prompt => {
             print!("{}", plut_report::prompt::render(findings));
+        }
+        plut_report::Format::GitLab => {
+            print!("{}", plut_report::gitlab::render(findings));
+        }
+        plut_report::Format::CodeClimate => {
+            print!("{}", plut_report::codeclimate::render(findings));
+        }
+        plut_report::Format::Junit => {
+            print!("{}", plut_report::junit::render(findings));
+        }
+        plut_report::Format::SonarQube => {
+            print!("{}", plut_report::sonarqube::render(findings));
         }
     }
 }
