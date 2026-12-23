@@ -1,5 +1,57 @@
 # Changelog
 
+## v2.22.1 - 2026-12-24
+
+### Fixed
+
+- SARIF result and code-flow regions now use schema-defined `byteOffset`/`byteLength`
+  instead of `startOffset`/`endOffset`, so a trace-bearing SARIF log validates against the
+  SARIF 2.1.0 schema.
+
+## v2.22.0 - 2026-12-24
+
+### Fixed
+
+- Project helper return summaries depend on the parameter: a clean argument of a
+  function that returns another parameter no longer inherits taint from a different call
+  site.
+- `x:IsA("Instance")` no longer counts as a class guard: only a non-empty literal class
+  other than the root `Instance` narrows the value, so a trivial check no longer hides
+  `GB111`.
+
+### Added
+
+- `[taint]` accepts `handlers` (a project callback registration), `sources` (a call that
+  returns client-controlled data) and `propagators` (a call that writes taint into its
+  result, an argument or a method receiver). `plut trace --models` prints every key, and
+  the model runs through the taint engine and the project pass.
+- A pinned Roblox API table (`crates/plut-rules/data/roblox-api.tsv`, generated from the
+  pinned API dump) backs service lookup in `require` path resolution and class hierarchy
+  checks, replacing the hand-maintained service list.
+- The paired mutation suite covers `GB119`, `GB906`, `GB120` and the `GB111` class check,
+  and a scheduled `cargo-mutants` job reports surviving `plut-taint` mutants as an
+  artifact without gating pull requests.
+- `plut triage add --rule <ID>` records the rule on a decision, and
+  `plut precision --triage plut-triage.json` turns `accepted-risk` and `false-positive`
+  decisions into the same per-rule precision table as `--labels` (entries without a rule are
+  skipped with a note). Triage files from older versions still load.
+- `plut metrics` reports cognitive complexity, nesting depth and function length per
+  function, and `--max-cognitive N` fails when a function exceeds the threshold. The JSON
+  document adds `cognitive`, `nesting`, `length` and `summary.max_cognitive` (additive).
+- Taint is tracked per table field for table constructors and for writes with a dynamic
+  index key (`bucket[id] = value`); a clean sibling field stays clean when another field
+  is tainted.
+- `plut lsp` resolves open buffers through the cached project model and `plut.toml`, applies
+  inline suppressions to unsaved buffers, and reloads config/project data on save. The
+  workspace scan applies the same suppression, triage and baseline filters as the CLI.
+- `plut mcp` applies inline suppressions, `plut-triage.json` and `plut-baseline.json`
+  like the command line and reports their counts; `plut_scan` accepts an optional
+  `config` path. New tools: `plut_explain_rule` and `plut_trace`.
+- SARIF rules carry `security-severity`, and `--sarif-category <ID>` sets
+  `automationDetails.id`. `--show-suppressed` and `--show-triaged` with `--format sarif`
+  include hidden findings with a `suppressions` entry and the recorded reason. The CI
+  schema check now validates a trace-bearing and fix-bearing SARIF document.
+
 ## v2.21.0 - 2026-12-19
 
 ### Added

@@ -21,14 +21,16 @@ use plut_syntax::full_moon::ast::{
 use plut_syntax::full_moon::node::Node as _;
 use plut_syntax::full_moon::tokenizer::Position;
 use plut_syntax::full_moon::visitors::{Visit, Visitor};
-use plut_taint::{Cfg, Node, State, TaintValue, transfer};
+use plut_taint::{CallModel, Cfg, Node, State, TaintValue, transfer};
 
 use crate::FileCtx;
 use crate::gb103::resolve;
 use crate::gb113::cross;
 
 mod coverage;
+use plut_taint::ReturnSummary;
 mod seed;
+mod summary;
 mod trace;
 mod work;
 
@@ -74,7 +76,7 @@ struct Work {
 /// A callee return summary with the name it was declared under.
 struct Summary {
     name: String,
-    value: TaintValue,
+    value: ReturnSummary,
 }
 
 /// The return summaries, resolved per file.
@@ -84,12 +86,12 @@ struct Summary {
 /// unrelated functions: a joined summary can hide a tainted return, or invent one.
 #[derive(Debug, Default)]
 struct Summaries {
-    global: BTreeMap<String, TaintValue>,
-    local: BTreeMap<usize, BTreeMap<String, TaintValue>>,
+    global: BTreeMap<String, ReturnSummary>,
+    local: BTreeMap<usize, BTreeMap<String, ReturnSummary>>,
 }
 
 /// The declarations that returned under one name.
-type Declarations<'a> = BTreeMap<&'a str, Vec<(Key, TaintValue)>>;
+type Declarations<'a> = BTreeMap<&'a str, Vec<(Key, ReturnSummary)>>;
 
 impl Summaries {
     fn new(collected: &BTreeMap<Key, Summary>) -> Self {
@@ -98,13 +100,13 @@ impl Summaries {
             by_name
                 .entry(&summary.name)
                 .or_default()
-                .push((*key, summary.value));
+                .push((*key, summary.value.clone()));
         }
 
         let mut summaries = Self::default();
         for (name, entries) in by_name {
             if let [only] = entries.as_slice() {
-                summaries.global.insert(name.to_owned(), only.1);
+                summaries.global.insert(name.to_owned(), only.1.clone());
                 continue;
             }
             for (key, value) in entries {
@@ -113,15 +115,17 @@ impl Summaries {
                     .entry(key.file)
                     .or_default()
                     .entry(name.to_owned())
-                    .and_modify(|existing| *existing = existing.join(value))
-                    .or_insert(value);
+                    .and_modify(|existing| {
+                        *existing = existing.clone().join(value.clone());
+                    })
+                    .or_insert_with(|| value.clone());
             }
         }
         summaries
     }
 
     /// The summaries visible from one file.
-    fn for_file(&self, file: usize) -> BTreeMap<String, TaintValue> {
+    fn for_file(&self, file: usize) -> BTreeMap<String, ReturnSummary> {
         let mut map = self.global.clone();
         if let Some(local) = self.local.get(&file) {
             map.extend(local.clone());
@@ -138,21 +142,23 @@ struct Pass<'a> {
     fields: &'a BTreeMap<String, usize>,
     body_ownership: Option<&'a [String]>,
     summaries: Option<&'a Summaries>,
+    call_model: &'a CallModel,
 }
 
 /// Run `sink` over every node reachable from a remote handler. The sink returns the
 /// findings for one node; the caller keeps its own rule metadata and message.
-pub(crate) fn run<F>(
+pub(crate) fn run_model<F>(
     project: &Project,
     sources: &[(SourceFile, LexedFile)],
     sink: F,
     ownership: Option<&[String]>,
     summaries: bool,
+    model: &CallModel,
 ) -> Vec<Finding>
 where
     F: FnMut(&FileCtx<'_>, &Node<'_>, &State, bool, &BTreeSet<usize>) -> Vec<Finding>,
 {
-    run_with_meta(project, sources, sink, ownership, summaries).0
+    run_with_meta(project, sources, sink, ownership, summaries, model).0
 }
 
 /// Run the walk and also return the handlers that seeded it.
@@ -162,6 +168,7 @@ pub(crate) fn run_with_meta<F>(
     mut sink: F,
     ownership: Option<&[String]>,
     summaries: bool,
+    model: &CallModel,
 ) -> (Vec<Finding>, Vec<Origin>)
 where
     F: FnMut(&FileCtx<'_>, &Node<'_>, &State, bool, &BTreeSet<usize>) -> Vec<Finding>,
@@ -182,6 +189,7 @@ where
         &mut queue,
         &mut origins,
         body_ownership.as_deref(),
+        model,
     );
 
     let pass = Pass {
@@ -190,6 +198,7 @@ where
         fields: &fields,
         body_ownership: body_ownership.as_deref(),
         summaries: None,
+        call_model: model,
     };
 
     if !summaries {
@@ -243,7 +252,11 @@ fn calls_in_node(node: &Node<'_>) -> Vec<FunctionCall> {
 }
 
 /// The taint of every `return` in one function, joined into one summary.
-fn return_taint(cfg: &Cfg<'_>, states: &[Option<State>]) -> TaintValue {
+pub(super) fn return_taint(
+    cfg: &Cfg<'_>,
+    states: &[Option<State>],
+    model: &CallModel,
+) -> TaintValue {
     let mut value = TaintValue::CLEAN;
     for (id, state) in states.iter().enumerate() {
         let Some(state) = state else {
@@ -251,7 +264,7 @@ fn return_taint(cfg: &Cfg<'_>, states: &[Option<State>]) -> TaintValue {
         };
         if let Node::Last(LastStmt::Return(ret)) = cfg.node(id) {
             for expression in ret.returns() {
-                value = value.join(transfer::expression(expression, state));
+                value = value.join(transfer::expression_with(expression, state, model));
             }
         }
     }
@@ -301,7 +314,7 @@ pub(crate) fn call_arguments(call: &FunctionCall) -> Vec<&Expression> {
 mod tests {
     use std::collections::BTreeMap;
 
-    use plut_taint::{Tags, TaintValue};
+    use plut_taint::{ReturnSummary, Tags, TaintValue};
 
     use super::{Key, Summaries, Summary};
 
@@ -312,7 +325,7 @@ mod tests {
     fn summary(name: &str, value: TaintValue) -> Summary {
         Summary {
             name: name.to_owned(),
-            value,
+            value: ReturnSummary::fixed(value),
         }
     }
 
@@ -326,12 +339,18 @@ mod tests {
 
         let summaries = Summaries::new(&collected);
         assert_eq!(
-            summaries.for_file(0).get("getItem"),
-            Some(&TaintValue::tainted(Tags::NUMBER))
+            summaries
+                .for_file(0)
+                .get("getItem")
+                .map(ReturnSummary::conservative),
+            Some(TaintValue::tainted(Tags::NUMBER))
         );
         assert_eq!(
-            summaries.for_file(1).get("getItem"),
-            Some(&TaintValue::tainted(Tags::NUMBER))
+            summaries
+                .for_file(1)
+                .get("getItem")
+                .map(ReturnSummary::conservative),
+            Some(TaintValue::tainted(Tags::NUMBER))
         );
     }
 
@@ -346,10 +365,19 @@ mod tests {
 
         let summaries = Summaries::new(&collected);
         assert_eq!(
-            summaries.for_file(0).get("get"),
-            Some(&TaintValue::tainted(Tags::NUMBER))
+            summaries
+                .for_file(0)
+                .get("get")
+                .map(ReturnSummary::conservative),
+            Some(TaintValue::tainted(Tags::NUMBER))
         );
-        assert_eq!(summaries.for_file(1).get("get"), Some(&TaintValue::CLEAN));
+        assert_eq!(
+            summaries
+                .for_file(1)
+                .get("get")
+                .map(ReturnSummary::conservative),
+            Some(TaintValue::CLEAN)
+        );
     }
 
     #[test]
@@ -374,8 +402,11 @@ mod tests {
 
         let summaries = Summaries::new(&collected);
         assert_eq!(
-            summaries.for_file(0).get("get"),
-            Some(&TaintValue::tainted(Tags::NUMBER))
+            summaries
+                .for_file(0)
+                .get("get")
+                .map(ReturnSummary::conservative),
+            Some(TaintValue::tainted(Tags::NUMBER))
         );
     }
 }

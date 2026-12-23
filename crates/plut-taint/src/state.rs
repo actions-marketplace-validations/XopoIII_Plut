@@ -11,6 +11,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::lattice::TaintValue;
 use crate::sanitizer::{Sanitizer, SanitizerSet};
+use crate::summary::ReturnSummary;
 use crate::tags::Tags;
 
 /// A local, a parameter, or a dotted path such as `player.leaderstats.Coins`.
@@ -61,11 +62,13 @@ impl From<String> for Binding {
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct State {
     values: BTreeMap<Binding, TaintValue>,
+    /// Element taint for a container written through a dynamic key or constructor.
+    elements: BTreeMap<Binding, TaintValue>,
     sanitizers: BTreeMap<Binding, SanitizerSet>,
     /// The handler's player parameter. Every path under it is owned by that player.
     player: Option<Binding>,
     /// Interprocedural return summaries, keyed by the callee name.
-    summaries: BTreeMap<String, TaintValue>,
+    summaries: BTreeMap<String, ReturnSummary>,
     /// True when every path to this point passed an ownership condition.
     ///
     /// This is the path-level companion to [`Sanitizer::Owner`]. The sanitizer is
@@ -86,6 +89,51 @@ impl State {
             .get(binding)
             .copied()
             .unwrap_or(TaintValue::CLEAN)
+    }
+
+    /// The conservative value of an arbitrary element of a container.
+    #[must_use]
+    pub fn element(&self, container: &Binding) -> TaintValue {
+        self.elements
+            .get(container)
+            .copied()
+            .unwrap_or(TaintValue::CLEAN)
+    }
+
+    /// Record a write to an unknown element of `container`.
+    pub fn add_element(&mut self, container: &Binding, value: TaintValue) {
+        if !value.is_tainted() && value.tags.is_empty() {
+            return;
+        }
+        let joined = self.element(container).join(value);
+        self.elements.insert(container.clone(), joined);
+        if value.is_tainted() {
+            self.taint_container(container, value);
+        }
+    }
+
+    /// Mark a container as holding a tainted element, without claiming the client
+    /// chose the container itself.
+    fn taint_container(&mut self, container: &Binding, value: TaintValue) {
+        let inherited = TaintValue {
+            level: crate::lattice::Taint::Maybe,
+            tags: Tags::TABLE
+                | value.tags.without(
+                    Tags::INSTANCE
+                        | Tags::CLIENT_OWNED
+                        | Tags::CLIENT_SELECTED
+                        | Tags::SERVER_CHILDREN
+                        | Tags::SELF_OWNED
+                        | Tags::SELF_OWNED_MUST,
+                ),
+        };
+        let current = self.get(container);
+        let next = current.join(inherited);
+        self.values.insert(container.clone(), next);
+        if let Some(parent) = container.parent() {
+            let current = self.get(&parent);
+            self.values.insert(parent, current.join(inherited));
+        }
     }
 
     /// Mark the handler's player parameter. Every path under it belongs to the player.
@@ -122,14 +170,14 @@ impl State {
     }
 
     /// Install the interprocedural return summaries for this function.
-    pub fn set_summaries(&mut self, summaries: BTreeMap<String, TaintValue>) {
+    pub fn set_summaries(&mut self, summaries: BTreeMap<String, ReturnSummary>) {
         self.summaries = summaries;
     }
 
     /// The return summary of a callee, if one was computed.
     #[must_use]
-    pub fn summary(&self, name: &str) -> Option<TaintValue> {
-        self.summaries.get(name).copied()
+    pub fn summary(&self, name: &str) -> Option<&ReturnSummary> {
+        self.summaries.get(name)
     }
 
     /// Whether a binding is the player parameter or a field under it.
@@ -169,6 +217,7 @@ impl State {
     /// Assign a value to a binding. A new assignment invalidates every check that
     /// was made about the old value.
     pub fn assign(&mut self, binding: &Binding, value: TaintValue) {
+        self.elements.remove(binding);
         self.assign_value(binding, value, true);
     }
 
@@ -183,6 +232,12 @@ impl State {
             self.values.insert(binding.clone(), value);
         } else {
             self.values.remove(binding);
+        }
+        if (value.is_tainted() || !value.tags.is_empty())
+            && let Some(parent) = binding.parent()
+        {
+            let joined = self.element(&parent).join(value);
+            self.elements.insert(parent, joined);
         }
         self.sanitizers.remove(binding);
         // Reassigning either side invalidates a selection relation: the key may now
@@ -290,6 +345,7 @@ impl State {
     /// Remove every fact about a binding.
     pub fn clear(&mut self, binding: &Binding) {
         self.values.remove(binding);
+        self.elements.remove(binding);
         self.sanitizers.remove(binding);
         self.selected_key
             .retain(|object, key| object != binding && key != binding);
@@ -317,6 +373,21 @@ impl State {
                 self.values.insert(binding, value);
             } else {
                 self.values.remove(&binding);
+            }
+        }
+
+        let elements: BTreeSet<Binding> = self
+            .elements
+            .keys()
+            .chain(other.elements.keys())
+            .cloned()
+            .collect();
+        for binding in elements {
+            let joined = self.element(&binding).join(other.element(&binding));
+            if joined.is_tainted() {
+                self.elements.insert(binding, joined);
+            } else {
+                self.elements.remove(&binding);
             }
         }
 

@@ -127,9 +127,17 @@ mod tests {
         let ctx = FileCtx {
             file: &file,
             parsed: &parsed,
+            call_model: &plut_taint::CallModel::EMPTY,
             dependencies: &[],
         };
         Gb303.check(&ctx).len()
+    }
+
+    #[test]
+    fn every_server_only_name_exists_in_the_api_table() {
+        for name in super::SERVER_ONLY {
+            assert!(crate::roblox::is_service(name), "{name} is not a service");
+        }
     }
 
     #[test]

@@ -31,6 +31,18 @@ GB403	?	not reviewed yet
 A label file is a review record, not a baseline: it says what a human decided about a
 finding, not that the finding should be hidden.
 
+## From the triage file
+
+```sh
+plut triage add 685e70fd5b721700 --status accepted-risk --rule GB101 --reason "reviewed"
+plut precision --triage plut-triage.json
+```
+
+An entry recorded with `--rule` can feed the same table: `accepted-risk` counts as a
+confirmed finding and `false-positive` as rejected. Entries without a rule are skipped with
+a note, and `--triage` and `--labels` are mutually exclusive. Expiry hides a finding from
+the scan; it does not remove a reviewed decision from precision.
+
 ## Report
 
 ```sh
@@ -45,3 +57,12 @@ because 100% precision on one finding is not a result.
 
 The interval is the Wilson score interval at 95%: it stays inside `0..=1` for the small
 samples a security corpus usually has, where the normal approximation does not.
+
+## Mutation checks and the recall boundary
+
+The reviewed labels measure precision on what the analyzer reported. The paired mutation
+tests (`cargo nextest run -p plut-rules --test mutation`) check the other direction on
+small fixtures: removing a guard or a filter must make the rule fire. The weekly
+`cargo-mutants` job mutates `plut-taint` and reports surviving mutants; it is a signal for
+missing tests, not a promise that the analyzer catches every vulnerable shape. Passing
+either check is not a proof of recall.

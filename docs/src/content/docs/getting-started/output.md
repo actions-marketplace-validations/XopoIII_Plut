@@ -47,8 +47,14 @@ plut --format sarif > plut.sarif
 SARIF 2.1.0 for GitHub code scanning and any other SARIF consumer. Each result carries the
 rule ID, level, message, physical location, confidence, optional CWE, `exploit` and
 `remediation`. A finding with a trace also carries `codeFlows`, so code scanning can show
-the path from source to sink. `tool.driver.rules` carries the rule name, summary, help URL
-and default level, so code scanning shows the catalog instead of bare IDs.
+the path from source to sink. `tool.driver.rules` carries the rule name, summary, help URL,
+default level and `security-severity`, so code scanning shows the catalog instead of bare
+IDs. `--sarif-category <ID>` sets `runs[].automationDetails.id` for a matrix or monorepo.
+
+When `--show-suppressed` or `--show-triaged` is passed with `--format sarif`, hidden
+findings stay in the log with a `suppressions` entry (`inSource` for an inline comment,
+`external` for triage) and the recorded reason as `justification`. Without those flags the
+log carries only the active findings.
 
 ## Markdown
 
@@ -109,7 +115,7 @@ a missing explicit baseline is a usage error (exit `3`), not a silent no-op.
 
 ```sh
 plut --format json    # read a finding's fingerprint
-plut triage add 685e70fd5b721700 --status accepted-risk --reason "reviewed" --expires 2027-01-01
+plut triage add 685e70fd5b721700 --status accepted-risk --rule GB101 --reason "reviewed" --expires 2027-01-01
 plut triage list
 plut --triage plut-triage.json
 ```
@@ -118,7 +124,7 @@ A triage entry records a reviewed decision, where a baseline freezes a backlog. 
 `plut-triage.json` file is read automatically when it exists. An entry past its `expires`
 date stops hiding its finding, so it comes back for review. `--show-triaged` prints what
 was hidden. `plut triage remove <fingerprint>` deletes an entry; `--status false-positive`
-records a rejected finding.
+records a rejected finding. `--rule <ID>` records the rule for `plut precision --triage`.
 
 ## Severity and exit
 
