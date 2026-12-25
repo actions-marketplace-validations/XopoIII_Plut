@@ -9,9 +9,14 @@ use super::scan::{
 };
 use crate::tokens::Significant;
 
+mod configured;
 mod signal;
+mod syntax;
 mod taint;
 
+pub(crate) use syntax::{block_end, parameters};
+
+pub(crate) use configured::handlers_for;
 pub(crate) use signal::is_handler;
 
 /// Instance properties that carry authoritative state.
@@ -359,7 +364,7 @@ fn handler_name(tokens: &Significant<'_>, index: usize) -> Option<String> {
     tokens.identifier_at(connect + 2).map(ToOwned::to_owned)
 }
 
-fn definition(tokens: &Significant<'_>, name: &str) -> Option<usize> {
+pub(crate) fn definition(tokens: &Significant<'_>, name: &str) -> Option<usize> {
     for index in 0..tokens.len() {
         if tokens.symbol(index, Symbol::Local)
             && tokens.symbol(index + 1, Symbol::Function)
@@ -390,80 +395,6 @@ fn definition(tokens: &Significant<'_>, name: &str) -> Option<usize> {
                 && tokens.identifier_at(index - 2) == Some(name)
             {
                 return Some(index + 1);
-            }
-        }
-    }
-
-    None
-}
-
-pub(crate) fn parameters(
-    tokens: &Significant<'_>,
-    open: usize,
-    close: usize,
-    skip_first: bool,
-) -> Vec<String> {
-    let mut params = Vec::new();
-    let mut index = open + 1;
-    let mut first = true;
-
-    while index < close {
-        if tokens.symbol(index, Symbol::Comma) {
-            index += 1;
-            continue;
-        }
-
-        let Some(name) = tokens.identifier_at(index) else {
-            index += 1;
-            continue;
-        };
-
-        // A handler's first parameter is the player, which the server owns.
-        if !(first && skip_first) {
-            params.push(name.to_owned());
-        }
-        first = false;
-
-        while index < close && !tokens.symbol(index, Symbol::Comma) {
-            index += 1;
-        }
-    }
-
-    params
-}
-
-pub(crate) fn block_end(tokens: &Significant<'_>, from: usize) -> Option<usize> {
-    let mut depth = 1usize;
-    let mut pending_do = false;
-
-    // `from` is the first token of the body, so it can itself open a block. Scanning from
-    // there (not from `from + 1`) is what makes `function f() if ... end end` end at the
-    // right `end`.
-    for index in from..tokens.len() {
-        // `local x = if c then a else b` is an expression: it has no `end` and must not
-        // increment the block depth.
-        if tokens.symbol(index, Symbol::If) && tokens.expression_token(index) {
-            continue;
-        }
-
-        if tokens.symbol(index, Symbol::While) || tokens.symbol(index, Symbol::For) {
-            depth += 1;
-            pending_do = true;
-        } else if tokens.symbol(index, Symbol::Do) {
-            if pending_do {
-                pending_do = false;
-            } else {
-                depth += 1;
-            }
-        } else if tokens.symbol(index, Symbol::If)
-            || tokens.symbol(index, Symbol::Function)
-            || tokens.symbol(index, Symbol::Repeat)
-        {
-            depth += 1;
-        } else if tokens.symbol(index, Symbol::End) || tokens.symbol(index, Symbol::Until) {
-            depth = depth.checked_sub(1)?;
-            if depth == 0 {
-                return Some(index);
             }
         }
     }

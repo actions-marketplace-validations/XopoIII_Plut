@@ -1,6 +1,8 @@
 //! Fixtures for `GB101`.
 
 mod signals;
+mod varargs;
+mod wrappers;
 
 use plut_core::{FileKind, RunContext, SourceFile};
 use plut_syntax::ParsedFile;

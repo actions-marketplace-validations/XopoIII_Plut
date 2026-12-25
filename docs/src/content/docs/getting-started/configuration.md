@@ -34,8 +34,10 @@ runtime = "luneblox"
 timeout = 60
 
 [taint]
-# Project-defined trust boundary. Handlers are dotted call paths; the callback is
-# the last argument, its first parameter is the player and the rest come from the client.
+# Project-defined trust boundary. Simple remote wrappers are inferred automatically;
+# this is the explicit fallback. By default the callback is the last argument, its
+# first parameter is the player and the rest come from the client. Add :callback:N or
+# :player:N (player:0 means no player parameter) for another wrapper shape.
 handlers = ["MyNet.Register"]
 # Calls whose result is client-controlled: Name or Name:return.
 sources = ["ReadInput:return"]
@@ -64,8 +66,8 @@ sanitizers = ["owner", "vehicletokens", "isdescendantof"]
 for every analysis pass; `sinks` and `sanitizers` feed `GB120` and the trace. Each key
 has its own allowed selectors (`Name`, `Name:param:N`, `Name:return`, `Name:receiver`),
 and an entry outside them fails the run at load (exit `3`), never silently. See
-[GB120](/Plut/rules/gb120/) for `GB120` and `plut trace --models` for the effective
-model.
+[Remote wrappers](/Plut/guides/wrappers/) for `handlers`, [GB120](/Plut/rules/gb120/)
+for `GB120` and `plut trace --models` for the effective model.
 
 ## Rule switches
 

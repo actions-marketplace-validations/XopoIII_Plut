@@ -5,8 +5,17 @@ pub mod blinknet;
 pub mod call_model;
 pub mod category;
 mod context;
+mod coverage_api;
 pub mod facts;
 mod flow;
+mod project_handlers;
+pub use project_handlers::project_handler_seeds;
+mod seeded;
+mod wrapper_inference;
+pub use seeded::HandlerSeed;
+pub use seeded::ast_handlers;
+pub(crate) use seeded::check_seeded;
+
 pub mod gb101;
 pub mod gb102;
 pub mod gb103;
@@ -39,6 +48,8 @@ pub mod gb306;
 pub mod gb307;
 pub mod gb308;
 pub mod gb309;
+pub mod gb310;
+pub mod gb311;
 pub mod gb401;
 pub mod gb402;
 pub mod gb403;
@@ -57,6 +68,7 @@ mod guard;
 pub mod idl;
 pub mod luneblox;
 pub mod lute;
+mod marketplace;
 pub mod roblox;
 mod script;
 pub mod secrets;
@@ -72,28 +84,10 @@ pub use plut_core::TargetMask;
 pub use sink::{is_modeled_sink, is_modeled_sink_with};
 
 pub use category::{Category, category_for};
+pub use coverage_api::{
+    trust_boundary_coverage, trust_boundary_coverage_with, trust_boundary_coverage_with_seeds,
+};
 pub use flow::Coverage;
-
-/// Cross-module trust-boundary coverage for a project.
-#[must_use]
-pub fn trust_boundary_coverage(
-    project: &plut_core::Project,
-    sources: &[(SourceFile, plut_syntax::LexedFile)],
-    extra_sinks: &[String],
-) -> Coverage {
-    trust_boundary_coverage_with(project, sources, extra_sinks, &plut_taint::CallModel::EMPTY)
-}
-
-/// Cross-module trust-boundary coverage with the project call model.
-#[must_use]
-pub fn trust_boundary_coverage_with(
-    project: &plut_core::Project,
-    sources: &[(SourceFile, plut_syntax::LexedFile)],
-    extra_sinks: &[String],
-    model: &plut_taint::CallModel,
-) -> Coverage {
-    flow::coverage(project, sources, extra_sinks, model)
-}
 
 /// A read-only view of a standalone runtime's source and sink tables, for `plut trace`.
 #[derive(Debug, Clone)]
@@ -306,6 +300,7 @@ static RULES: &[&dyn Rule] = &[
     &gb307::Gb307,
     &gb308::Gb308,
     &gb309::Gb309,
+    &gb310::Gb310,
     &gb401::Gb401,
     &gb402::Gb402,
     &gb403::Gb403,
@@ -356,6 +351,7 @@ pub fn all_meta() -> Vec<&'static RuleMeta> {
     rules.push(&gb120::GB120);
     rules.push(&gb116::GB116);
     rules.push(&gb902::GB902);
+    rules.push(&gb311::GB311);
     rules.push(&idl::GB921);
     rules.sort_by_key(|meta| meta.id);
     rules
@@ -379,6 +375,7 @@ pub fn all_on() -> std::collections::BTreeMap<String, String> {
     switches.insert(gb120::GB120.id.to_owned(), "on".to_owned());
     switches.insert(gb902::GB902.id.to_owned(), "on".to_owned());
     switches.insert(gb116::GB116.id.to_owned(), "on".to_owned());
+    switches.insert(gb311::GB311.id.to_owned(), "on".to_owned());
     switches.insert(idl::GB921.id.to_owned(), "on".to_owned());
 
     switches

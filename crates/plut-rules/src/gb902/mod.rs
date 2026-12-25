@@ -167,7 +167,13 @@ pub(crate) fn check_labelled(
         }
     }
 
-    for hit in flow::walk(project, sources, cross_sinks) {
+    for hit in flow::walk(
+        project,
+        sources,
+        cross_sinks,
+        &plut_taint::CallModel::EMPTY,
+        &[],
+    ) {
         let Some(event) = origins.get(&hit.origin) else {
             continue;
         };
@@ -279,7 +285,7 @@ fn labelled(
             };
             let end = tokens.statement_end(index);
 
-            if sanitized(tokens, index, end) {
+            if sanitized(tokens, index, end, &[]) {
                 labels.remove(name);
                 continue;
             }

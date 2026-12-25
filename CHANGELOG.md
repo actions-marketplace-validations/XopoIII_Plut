@@ -1,5 +1,108 @@
 # Changelog
 
+## v2.28.0 - 2026-12-25
+
+### Added
+
+- `GB310` (`purchase-finished-trusted`): reports a server `Prompt*PurchaseFinished` handler that
+  grants state, a subscription prompt handler that grants without verifying the subscription,
+  and a client purchase-finished handler that forwards a purchase claim to the server over a
+  remote. A server-side `PromptGamePassPurchaseFinished` handler that checks `wasPurchased` is
+  allowed, as documented by Roblox.
+- `GB311` (`client-reported-purchase-grant`): project-level rule that joins a client
+  `Prompt*PurchaseFinished` handler firing a remote with the server `OnServerEvent` /
+  `OnServerInvoke` handler that grants from it without a server-side purchase check.
+- `GB309` and `GB903` now also understand `MarketplaceService:BindReceiptHandler(...)`
+  callbacks, including named callbacks, alongside `ProcessReceipt`.
+
+### Fixed
+
+- Remote handlers accepting varargs (`function(player, ...)`) are now analyzed. The varargs
+  binding is a client-controlled source in the shared taint engine and in the handler rules
+  (`GB101`, `GB105`, `GB109`, ...): `local amount = ...`, `select(1, ...)`, `{...}`, multi-name
+  locals (`local action, index = ...`) and forwarding `...` into local functions keep the taint.
+  `select("#", ...)` is the argument count and neither taints the value nor marks the varargs
+  as checked.
+- Local functions whose every returned value is clean or checked by a guard (`readAmount`,
+  `validateAim`, ...) are recognized as validators, so validated varargs flows do not produce
+  false positives.
+- `plut trace` lists `...` in handler parameters and `plut trace --stats` counts vararg handlers
+  as having a client argument.
+
+## v2.27.0 - 2026-12-25
+
+### Added
+
+- Remote wrapper inference now follows callback forwarding through `task.spawn`,
+  `task.defer`, `task.delay` and `pcall`, and through simple local helpers (`local cb =
+  callback`, `local function forward(...) ... end`, `local forward = function(...) ... end`).
+  The callback and player shape matches a direct `Connect(callback)`, with `task.delay`
+  skipping its delay argument, so handler rules report these wrappers without config.
+- Generated wrapper-shape tests cover the forwarding calls, callback argument position,
+  player position and no-player callbacks, along with unknown schedulers and non-remote
+  signals.
+
+## v2.26.1 - 2026-12-25
+
+### Fixed
+
+- Wrapper inference now recognizes a forwarding closure that passes `...` to the callback,
+  such as `Connect(function(player, ...) callback(player, ...) end)`. The callback's own
+  named parameters keep the same shape as a direct `Connect(callback)`, so `GB101` and the
+  other handler rules report the wrapper call without `[taint] handlers`.
+
+## v2.26.0 - 2026-12-25
+
+### Added
+
+- Remote wrapper inference: the project scan inspects exported module functions and
+  detects a callback parameter passed to `OnServerEvent:Connect`, `:Once` or
+  `OnServerInvoke =`, directly or through a simple forwarding closure. Calls to that
+  wrapper then seed the callback as a remote handler with the inferred callback argument
+  position and player parameter shape, without a `[taint] handlers` entry.
+- `plut trace` and `plut trace --stats` include inferred wrapper handlers alongside direct
+  and configured handlers.
+
+## v2.25.0 - 2026-12-25
+
+### Added
+
+- `GB503` `fragile-client-detection` now reports `gcinfo()` and `collectgarbage()` heap
+  samples in a file that also calls `Kick`, and recognizes executor-only services through
+  `GetService`, `:IsA` and `.ClassName` probes in addition to `FindService`.
+- A [Reviewing a client-side anti-cheat script](https://xopoiii.github.io/Plut/guides/reviewing-client-anticheat/)
+  guide covers the fragile client signals, the server end of a detection remote and what
+  belongs on the server. The client-side anti-cheat blog post links to it and covers
+  obfuscation, weak-table checks and executor-service probes.
+
+## v2.24.0 - 2026-12-25
+
+### Added
+
+- `[taint] handlers` accepts optional `:callback:N` and `:player:N` selectors, so a
+  wrapper can pass its callback in any argument position and can hide the player or
+  place it at another callback parameter. `player:0` means the callback has no player
+  parameter and every parameter is client-controlled. A plain dotted name keeps the
+  previous default: last argument is the callback, first parameter is the player.
+- `plut_taint::HandlerShape` and `CallModel::with_handler_shape` expose the same shape
+  to library callers and custom rules.
+
+## v2.23.0 - 2026-12-25
+
+### Added
+
+- Project-resolved handler bodies in the token-based rules: `GB101`, `GB105`, `GB107`,
+  `GB109`, `GB905` and `GB906` now analyze a named handler whose body lives in a required
+  module (`Remote.OnServerEvent:Connect(Handlers.onValue)`). `GB103` and `GB113` follow
+  the same named targets and configured wrapper calls into the modules they call.
+- `[taint] handlers` now feeds every handler-based rule. A callback passed to a wrapper
+  call such as `Net.Register("buy", function(player, price) ... end)` is treated as a
+  server handler with the first parameter as the player and the rest as client data, for
+  a function literal, a same-file named function or a function on a required module.
+- A [Remote wrappers](https://xopoiii.github.io/Plut/guides/wrappers/) guide documents the
+  wrapper registration call, the required callback shape, `plut trace` verification and
+  the limits.
+
 ## v2.22.1 - 2026-12-24
 
 ### Fixed
